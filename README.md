@@ -15,6 +15,7 @@ No router or internet connection is needed — the whole system runs on the Mac.
 | `app/` | Flask application package (routes, database, live events) |
 | `public/scanner.html` | The scanner page devices open |
 | `public/admin.html` | The admin dashboard |
+| `scripts/make_certs.sh` | Creates the local CA (once) and the server TLS certificate |
 | `public/photos/` | Passport photos, referenced by filename in the QR codes |
 | `certs/` | TLS certificates — **not committed**; you generate them |
 | `data/` | Created at runtime: the scanning database + CSV archive |
@@ -58,25 +59,15 @@ server needs **no internet** — any isolated LAN works. Two options:
 
 1. On the iPhone: Settings → **Personal Hotspot** → *Allow Others to Join*
    → set a strong Wi-Fi password
-2. **Join the Mac to the hotspot first**, then verify its address — on this
-   setup the Mac is `172.20.10.6`:
-
-   ```bash
-   ipconfig getifaddr en3     # → 172.20.10.6 on this Mac (en1 on some Macs)
-   ```
-
-   > Don't assume the address — always confirm with this command after
-   > joining. The hotspot's DHCP pool (`172.20.10.1`–`.14`) shifts with
-   > join order and which clients are already connected.
-
+2. Join the Mac to the hotspot
 3. Join every scanning device to the same hotspot
-4. Devices reach the Mac at `https://172.20.10.6:8443` (use whatever the
-   command above printed)
+4. Start the server (step 5). It prints the exact URL for phones to open,
+   and a QR code of it you can scan with each phone's camera
 
 > The cellular uplink is irrelevant — the hotspot is just an access point
-> for the LAN. If the IP ever changes (different join order), regenerate the
-> certs with the new IP (step 4) — or use the Mac's `.local` name, which
-> follows the IP automatically (see the IP-changed troubleshooting section).
+> for the LAN. The hotspot hands out `172.20.10.1`–`.14` and the Mac's
+> address can change between days; that's fine, because the certificate
+> from step 4 covers all 14 addresses.
 
 **Option B — Mac generates the network (Internet Sharing)**
 
@@ -101,58 +92,29 @@ If you want to try it anyway:
 ### 4. Generate TLS certificates
 
 Camera access on phones requires **HTTPS**, so the server refuses to start
-without certificates. You'll create a small Certificate Authority (CA), then a
-server certificate signed by it that names the Mac's address on the classroom
-network.
-
-Set two variables first:
+without certificates. One script creates a small local Certificate Authority
+(CA) and a server certificate signed by it:
 
 ```bash
-# The Mac's address on the classroom network — from step 3:
-#   Option A (iPhone hotspot): SERVER_IP=172.20.10.6   # what ipconfig getifaddr en0 printed
-#   Option B (Mac hotspot):    SERVER_IP=192.168.2.1
-SERVER_IP=172.20.10.6
-
-# The Mac's mDNS name (survives IP changes; works in Safari on iOS and macOS):
-LOCAL_NAME=$(hostname)        # e.g. huangbook.local
+sh scripts/make_certs.sh
 ```
 
-```bash
-mkdir -p certs && cd certs
+The server certificate covers every address the Mac can get on an iPhone
+hotspot (`172.20.10.1`–`.14`), the Mac-hotspot address (`192.168.2.1`),
+`localhost` and the Mac's `.local` name, so a changed IP no longer causes
+certificate errors. You should now have `certs/ca.crt`, `certs/server.crt`
+and `certs/server.key`.
 
-# 1) Create a local CA
-openssl genrsa -out ca.key 4096
-openssl req -x509 -new -nodes -key ca.key -sha256 -days 3650 \
-    -out ca.crt -subj "/CN=LocalDevCA"
-
-# 2) Create the server key and CSR
-openssl genrsa -out server.key 2048
-openssl req -new -key server.key -out server.csr -subj "/CN=${SERVER_IP}"
-
-# 3) Create a SAN config covering the IP and the mDNS name
-cat > san.cnf <<EOF
-[req]
-distinguished_name = req_distinguished_name
-[req_distinguished_name]
-[ v3_req ]
-subjectAltName = @alt_names
-[alt_names]
-IP.1 = ${SERVER_IP}
-DNS.1 = localhost
-DNS.2 = ${LOCAL_NAME}
-EOF
-
-# (The mDNS name is what saves you when the IP later changes —
-#  see "Troubleshooting: the Mac's IP changed" near the end of this README.)
-
-# 4) Sign the server certificate with your CA
-openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
-    -out server.crt -days 365 -sha256 -extfile san.cnf -extensions v3_req
-
-cd ..
-```
-
-You should now have `certs/ca.crt`, `certs/server.crt` and `certs/server.key`.
+- Re-run the script any time; it **keeps the existing CA**, so phones that
+  already trust it don't need to be set up again. Only the server
+  certificate is re-issued.
+- The server certificate lasts 365 days. `python run.py` warns 30 days
+  before it expires; re-run the script then.
+- On a network other than the hotspots above, pass the address as well:
+  `sh scripts/make_certs.sh 10.0.0.5`. `python run.py` tells you when this
+  is needed.
+- Only delete `certs/ca.key` and `certs/ca.crt` if you want a brand-new CA;
+  every phone would then have to trust it again (step 7).
 
 ### 5. Run the server
 
@@ -161,12 +123,17 @@ conda activate qr-attendance
 python run.py
 ```
 
-You'll see the data locations, URLs, and whether admin auth is on. The server
-listens on `https://0.0.0.0:8443` (change with the `QR_PORT` / `QR_HOST`
-environment variables). On devices, use the Mac's address from step 3 —
-e.g. `https://172.20.10.6:8443` (iPhone hotspot) or
-`https://192.168.2.1:8443` (Mac hotspot). On the Mac itself, the mDNS name
-from step 4 also works: `https://huangbook.local:8443`.
+It prints the data locations, whether admin auth is on, the **scanner URL**
+for phones (e.g. `https://172.20.10.6:8443/`) and a **QR code** of that URL:
+point each phone's camera at the terminal to open it. If the Mac's current
+address isn't in the certificate, it says so and tells you the command that
+fixes it. The `.local` URL it prints (e.g. `https://huangbook.local:8443/`)
+also works on Apple devices. The server listens on `https://0.0.0.0:8443`
+(change with the `QR_PORT` / `QR_HOST` environment variables).
+
+The QR code needs the `qrcode` package, which `environment.yml` installs. If
+you created the environment before it was added, run
+`conda env update -f environment.yml --prune`.
 
 ### 6. Open the firewall
 
@@ -315,9 +282,8 @@ Troubleshooting:
   Hotspot topology instead (step 3, Option A). On older macOS: reboot and
   re-enable, set channel 11 (2.4 GHz), and toggle the Mac's Wi-Fi off/on
   after enabling.
-- **Certificate error on devices but the Mac loads the page fine** → almost
-  always the Mac's IP changed since the cert was generated. Full diagnosis:
-  see **"Troubleshooting: the Mac's IP changed"** below.
+- **Certificate error on devices but the Mac loads the page fine** → see
+  **"Troubleshooting: certificate errors"** below.
 - **Devices connect but page won't load** → the device is on the classroom
   network (not cellular or another Wi-Fi), and the Mac firewall allows
   Python (step 6). If the Mac loads the page but phones can't, it's the
@@ -330,60 +296,30 @@ Troubleshooting:
 - **Dashboard says "No class is being tracked"** → pick a class on the admin
   dashboard; scanner devices pick this up within seconds.
 
-## Troubleshooting: the Mac's IP changed
+## Troubleshooting: certificate errors
 
-The most common failure after "it worked yesterday": the Mac's address on
-the classroom network is different from the one baked into the TLS
-certificate, so phones get a certificate error and the page won't load.
-Devices that joined in a different order, a restarted hotspot, or a
-different source network can all shift the DHCP assignment.
+**What it looks like:** Safari/Chrome on a *phone* shows a certificate
+warning ("this server's identity cannot be verified") or refuses to connect,
+but the Mac itself loads the page fine.
 
-**What it looks like:** Safari/Chrome on the *device* shows a certificate
-warning ("this server's identity cannot be verified") or refuses to connect
-— but the Mac itself loads the page fine at the same URL. It is *not* the
-usual untrusted-CA warning you saw on first setup: you already trusted the
-CA, and it's now complaining about the *name* on the certificate.
+1. **Read what `python run.py` printed.** A scanner URL marked
+   `NOT in the certificate` means the Mac is on an address the certificate
+   doesn't cover (only possible outside the iPhone/Mac hotspot ranges). Run
+   the `sh scripts/make_certs.sh <address>` command it suggests and restart.
+   A `WARNING ... expires` / `EXPIRED` line means: run
+   `sh scripts/make_certs.sh` and restart.
+2. **Check what the certificate covers:**
+   ```bash
+   openssl x509 -in certs/server.crt -noout -text | grep -A2 "Subject Alternative Name"
+   ```
+   A certificate made with the old manual recipe only lists one IP; re-run
+   `sh scripts/make_certs.sh` once to get the version that covers every
+   hotspot address. It keeps your CA, so phones stay set up.
+3. **The phone trusts a different CA.** If you ever deleted `certs/ca.*` or
+   set up on another laptop, re-download `https://<mac-address>:8443/ca.crt`
+   on that phone and trust it again (step 7).
 
-**Step 1 — check what IP the Mac has now:**
-
-```bash
-ipconfig getifaddr en0        # Wi-Fi (use en1 if your Mac uses that for Wi-Fi)
-```
-
-Compare with the `SERVER_IP` you used in step 4. On the iPhone hotspot the
-Mac is normally `172.20.10.6`; on a Mac-generated hotspot, `192.168.2.1`.
-If it differs (say the hotspot handed out `172.20.10.9`), that's your
-answer — the cert is stale.
-
-**Step 2 — confirm the cert is the problem:**
-
-```bash
-# On the Mac — what names/IPs is the cert actually valid for?
-openssl x509 -in certs/server.crt -noout -text | grep -A2 "Subject Alternative Name"
-```
-
-If the IP printed by `ipconfig getifaddr` is **not** in that list, the
-certificate is stale. (This command is also the fastest way to verify a
-freshly generated cert before handing phones to students.)
-
-**Step 3 — pick a fix:**
-
-1. **Easiest, no tools:** browse to the Mac's **`.local` name** instead of
-   the IP — `https://huangbook.local:8443` — on Safari (iOS/macOS). The
-   cert already includes the Mac's `.local` name (step 4 puts it in the
-   SAN), and mDNS resolves to whatever the current IP is, so it survives
-   address changes with no work at all. *Caveat:* Android Chrome often
-   can't resolve `.local` names — use this for Apple devices.
-2. **Regenerate the cert for the new IP** (step 4, ~1 minute): set
-   `SERVER_IP` to today's address, re-run the two openssl commands and the
-   sign command, restart `python run.py`. Existing CA-trust on the phones
-   stays valid — you're only re-issuing the *server* certificate, not the
-   CA — so no phone reconfiguration is needed.
-3. **Prevent it instead:** make the Mac join the hotspot **first** every
-   time (consistent join order keeps its address stable), or switch the
-   whole flow to `.local` URLs on Apple devices.
-
-**Step 4 — if it's NOT the cert**, walk this chain in order:
+**If it's not the certificate**, walk this chain in order:
 
 | Symptom | Likely cause | Check |
 |---|---|---|

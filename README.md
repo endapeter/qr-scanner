@@ -16,7 +16,8 @@ No router or internet connection is needed — the whole system runs on the Mac.
 | `public/scanner.html` | The scanner page devices open |
 | `public/admin.html` | The admin dashboard |
 | `scripts/make_certs.sh` | Creates the local CA (once) and the server TLS certificate |
-| `public/photos/` | Passport photos, referenced by filename in the QR codes |
+| `app/importer.py` | Imports `qr_database.zip` from HANZI (roster + photos) |
+| `public/photos/` | Passport photos, referenced by filename in the QR codes (imported, **not committed**) |
 | `certs/` | TLS certificates — **not committed**; you generate them |
 | `data/` | Created at runtime: the scanning database + CSV archive |
 | `data/scans.db` | SQLite — the source of truth for every scan ever recorded |
@@ -157,9 +158,33 @@ Devices must first join the classroom network (step 3), then browse to
   Settings → Security → Encryption & credentials → Install a certificate →
   CA certificate.
 
-### 8. Use it
+### 8. Import students and photos (before class, while online)
 
-1. Open `https://<mac-address>:8443/admin` on the Mac (or any device).
+1. On the HANZI admin page, download **qr_database.zip** (the QR PDFs
+   download). It contains the students' photos and a `roster.json` list of
+   every student who filled in the QR form.
+2. Open `https://localhost:8443/admin` on the Mac. In **Students & photos**,
+   choose the zip and click **Import**.
+3. The summary says how many students were added or updated, how many
+   photos were copied, and which students have no photo.
+
+Re-import whenever new students have filled in the form. Imports only add or
+update; nobody is removed, and photos already on the laptop are skipped.
+
+What the roster changes when scanning:
+
+- A scanned student who is **on the roster** is recorded with the roster's
+  name and photo (not whatever text is inside the QR code).
+- An ID that **isn't on the roster** is still recorded, but the scanner shows
+  "NOT ON ROSTER" and the dashboard marks it **not on roster**, so fake or
+  mistyped QR codes stand out.
+- With no roster imported, every scan is recorded exactly as before.
+
+Clearing the database (Danger zone) keeps the roster and photos.
+
+### 9. Use it
+
+1. `https://<mac-address>:8443/admin` on the Mac (or any device).
    On first use, type a class name and click **Create & track**.
 2. Scanning devices open `https://<mac-address>:8443/` — the scanner page shows
    which class it is currently tracking for.
@@ -193,6 +218,7 @@ Devices must first join the classroom network (step 3), then browse to
 | `QR_DATA_DIR` | `./data` | Where the database + CSVs live |
 | `QR_DEDUPE` | `1` | `0` disables duplicate-scan rejection |
 | `ADMIN_PASSWORD` | *(unset)* | If set, the dashboard + admin APIs require login |
+| `QR_MAX_UPLOAD_MB` | `500` | Largest `qr_database.zip` the import accepts |
 
 Example with a password:
 

@@ -50,6 +50,9 @@ class Config:
 
     MAX_UNAUTH_LOGINS: int = 10
 
+    # Largest upload Flask accepts (the qr_database.zip import holds PDFs and photos).
+    MAX_CONTENT_LENGTH: int = _env_int("QR_MAX_UPLOAD_MB", 500) * 1024 * 1024
+
     # Column order used for both the CSVs and the database rows.
     CSV_HEADER: tuple[str, ...] = (
         "timestamp",

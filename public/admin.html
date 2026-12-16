@@ -65,6 +65,7 @@
 		.status-pill{font-size:.75rem;padding:.15rem .5rem;border-radius:999px;}
 		.status-pill.recorded{background:rgba(16,185,129,.12);color:#047857;}
 		.status-pill.duplicate{background:rgba(245,158,11,.15);color:#b45309;}
+		.status-pill.unknown{background:rgba(239,68,68,.12);color:#b91c1c;}
 
 		.dirpath{
 			font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
@@ -177,6 +178,23 @@
 				</thead>
 				<tbody id="csv-table"><tr><td colspan="5" style="color:var(--muted)">No CSVs yet.</td></tr></tbody>
 			</table>
+		</section>
+
+		<!-- Roster & photo import -->
+		<section class="card">
+			<h2>Students &amp; photos</h2>
+			<div class="hint">
+				Import <strong>qr_database.zip</strong> from the HANZI admin page (do this while you have
+				internet, before class). It loads the student roster and copies their photos onto this
+				laptop. Scans of IDs that aren't on the roster are still recorded, but flagged
+				<span class="status-pill unknown">not on roster</span>.
+			</div>
+			<div class="panel-title" id="roster-info">Roster: loading…</div>
+			<div class="row">
+				<input type="file" id="import-file" accept=".zip,application/zip">
+				<button id="import-btn">Import</button>
+			</div>
+			<div class="hint" id="import-result" style="margin-top:.5rem;"></div>
 		</section>
 
 		<!-- Danger zone -->
@@ -301,9 +319,12 @@
 		function renderRow(entry, type){
 			const tr = document.createElement('tr');
 			const name = [entry.first_name, entry.surname].filter(Boolean).join(' ') || entry.student_id || '?';
-			const status = type === 'duplicate'
+			let status = type === 'duplicate'
 				? '<span class="status-pill duplicate">duplicate</span>'
 				: '<span class="status-pill recorded">recorded</span>';
+			if(entry.roster_status === 'unknown'){
+				status += ' <span class="status-pill unknown">not on roster</span>';
+			}
 			tr.innerHTML =
 				`<td>${escapeHtml((entry.timestamp || '').slice(11) || '—')}</td>` +
 				`<td>${escapeHtml(name)}</td>` +
@@ -511,8 +532,53 @@
 			}catch(err){ toast(err.message); }
 		});
 
+		/* ---------------- roster & photo import ---------------- */
+
+		async function loadRoster(){
+			const r = await api('/api/roster');
+			$('roster-info').textContent = r.students
+				? `Roster: ${r.students} student(s), last imported ${r.last_import.replace('T', ' ')}`
+				: 'Roster: none imported yet — every scan is recorded without a check.';
+		}
+
+		$('import-btn').addEventListener('click', async () => {
+			const file = $('import-file').files[0];
+			if(!file){ toast('Choose qr_database.zip first'); return; }
+			const btn = $('import-btn');
+			btn.disabled = true;
+			btn.textContent = 'Importing…';
+			try{
+				const form = new FormData();
+				form.append('file', file);
+				const resp = await fetch('/api/import', {method: 'POST', body: form});
+				if(resp.status === 401){ location.href = '/admin/login'; return; }
+				const r = await resp.json().catch(() => ({error: `HTTP ${resp.status}`}));
+				if(!resp.ok){
+					$('import-result').textContent = r.error || (resp.status === 413 ? 'File too large' : `HTTP ${resp.status}`);
+					return;
+				}
+				let html = r.roster_found
+					? `${r.students_added} student(s) added, ${r.students_updated} updated (${r.roster_total} on the roster). `
+					: 'No roster in this zip (export it again from the HANZI admin page to include one). ';
+				html += `${r.photos_added} photo(s) added, ${r.photos_already_present} already here.`;
+				if(r.students_missing_photo.length){
+					html += `<br>No photo for: ${r.students_missing_photo.map(escapeHtml).join(', ')}`;
+				}
+				$('import-result').innerHTML = html;
+				$('import-file').value = '';
+				await loadRoster();
+				toast('Import finished');
+			}catch(err){
+				$('import-result').textContent = err.message;
+			}finally{
+				btn.disabled = false;
+				btn.textContent = 'Import';
+			}
+		});
+
 		async function refreshAll(){
 			try{
+				await loadRoster();
 				await loadClasses();
 				await loadScans();
 				await loadDays();

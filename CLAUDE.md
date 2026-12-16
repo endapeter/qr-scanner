@@ -22,7 +22,7 @@ ADMIN_PASSWORD='...' python run.py       # turn on dashboard login
 
 `certs/` and `data/` are gitignored. `scripts/make_certs.sh` creates a local CA once and re-issues a server cert whose SAN covers every iPhone-hotspot address (172.20.10.1-14), 192.168.2.1, localhost and the `.local` name, plus any extra addresses passed as arguments. `README.md` has the classroom network setup, a launchd plist, and a long troubleshooting section. HTTPS is mandatory because phone browsers only allow camera access on secure origins, and every scanning device has to install and trust `certs/ca.crt` (served at `/ca.crt`).
 
-Config is all environment variables, read in `app/config.py`: `QR_PORT` (8443), `QR_HOST` (0.0.0.0), `QR_DATA_DIR` (`./data`), `QR_DEDUPE` (1), `ADMIN_PASSWORD` (unset means no auth).
+Config is all environment variables, read in `app/config.py`: `QR_PORT` (8443), `QR_HOST` (0.0.0.0), `QR_DATA_DIR` (`./data`), `QR_DEDUPE` (1), `ADMIN_PASSWORD` (unset means no auth), `QR_MAX_UPLOAD_MB` (500, Flask `MAX_CONTENT_LENGTH`).
 
 ## Deployment
 
@@ -36,9 +36,10 @@ The intended setup is the MacBook as server, joined as a client to the teacher's
 - `app/network.py` holds the startup helpers: LAN IPv4 detection (UDP-connect trick, hotspot addresses first), reading the cert's SANs and expiry (via CPython's `ssl._ssl._test_decode_cert`, skipped if unavailable), and printing a terminal QR code.
 - `app/__init__.py` is the app factory. It persists a session secret to `data/secret_key` and registers three blueprints.
 - `app/routes/static_files.py` (public): `/` serves `public/scanner.html`; `/public/<file>` serves anything in `public/` except `admin.html`; `/ca.crt` downloads the CA.
-- `app/routes/scans.py` (public, used by scanning devices): `POST /log` takes the decoded QR JSON and records it against the active class (409 if no class is active; a repeat scan of the same `student_id` in the same class on the same day returns `status: duplicate` and is not stored). `GET /api/active-class` tells the scanner page which class it is scanning for.
-- `app/routes/admin.py`: a `before_request` hook guards every route in this blueprint when `ADMIN_PASSWORD` is set (redirect to `/admin/login` for pages, 401 JSON for `/api/*`). Routes: `/admin` dashboard, `/api/scans`, `/api/classes` (GET list, POST set active class), `/api/classes/delete` and `/api/database/clear` (both need `{"confirm": "DELETE"}`), `/api/csv` and `/api/csv/<slug>/download`, `/api/days` and `/api/days/<class>/<day>/download`, and `/api/stream` (Server-Sent Events). Anything that returns student data must live in this blueprint, not in `scans.py` or `static_files.py`.
-- `app/database.py`: SQLite at `data/scans.db` with tables `scans`, `classes` and `settings` (the active class is the `active_class` setting). One connection per request on `flask.g`. Every accepted scan is also appended to `data/csv/<class-slug>.csv`, so the database and the CSVs are written in parallel; per-day CSVs are built from the database on demand.
+- `app/routes/scans.py` (public, used by scanning devices): `POST /log` takes the decoded QR JSON and records it against the active class (409 if no class is active; a repeat scan of the same `student_id` in the same class on the same day returns `status: duplicate` and is not stored). If a roster has been imported, a known `student_id` gets its fields overwritten from the roster (`roster_status: ok`); an unknown one is still recorded but flagged `roster_status: unknown`. With an empty roster `roster_status` is `''` and behaviour is unchanged. `GET /api/active-class` tells the scanner page which class it is scanning for.
+- `app/routes/admin.py`: a `before_request` hook guards every route in this blueprint when `ADMIN_PASSWORD` is set (redirect to `/admin/login` for pages, 401 JSON for `/api/*`). Routes: `/admin` dashboard, `/api/scans`, `/api/classes` (GET list, POST set active class), `/api/classes/delete` and `/api/database/clear` (both need `{"confirm": "DELETE"}`), `/api/csv` and `/api/csv/<slug>/download`, `/api/days` and `/api/days/<class>/<day>/download`, `/api/roster` and `POST /api/import` (multipart `file`), and `/api/stream` (Server-Sent Events). Anything that returns student data must live in this blueprint, not in `scans.py` or `static_files.py`.
+- `app/database.py`: SQLite at `data/scans.db` with tables `scans`, `classes`, `students` (the imported roster, keyed by `student_id`) and `settings` (the active class is the `active_class` setting). `scans.roster_status` was added later; `init_db` adds the column to older databases with `ALTER TABLE`. It is stored in the DB only, not in the CSVs, so the CSV columns stay the same. Clearing the database keeps the roster. One connection per request on `flask.g`. Every accepted scan is also appended to `data/csv/<class-slug>.csv`, so the database and the CSVs are written in parallel; per-day CSVs are built from the database on demand.
+- `app/importer.py` imports hanzi-server's `qr_database.zip`: upserts `roster.json` into `students` and copies `images/` (preferring `images/compressed/`) into `public/photos/` under the same names, skipping files already present. Only names matching a strict pattern are extracted, so zip paths can't escape the folder.
 - `app/events.py`: an in-process pub/sub (`broker`) that fans scans out to every open `/api/stream` connection. It only works with a single server process.
 - `public/scanner.html` decodes the QR with html5-qrcode, `JSON.parse`s it, shows the student's name and photo (`/public/photos/<passport_picture>`), and POSTs the object to `/log`. `public/admin.html` is the dashboard; it polls the REST endpoints and listens on `/api/stream`.
 - Timestamps are the laptop's local time as `YYYY-MM-DD HH:MM:SS`; duplicate detection compares the first 10 characters.
@@ -49,16 +50,16 @@ The intended setup is the MacBook as server, joined as a client to the teacher's
 
 1. A student fills in hanzi-server's `qr/survey.html`. `qr/submit.php` stores the photo as `qr/uploads/<uniqid>.<ext>`, adds a row to the MySQL `qr.submissions` table, and prints a PDF with a QR code whose content is this JSON:
    `{"first_name","surname","other_names","student_id","student_year","passport_picture"}`, where `passport_picture` is the bare photo file name.
-2. A teacher downloads `qr_database.zip` from hanzi-server's admin page (`pdfs/` plus `images/`) and copies the photos by hand into this repo's `public/photos/`, keeping the file names.
-3. This app reads those six fields from the scan (`_ENTRY_FIELDS` in `app/routes/scans.py`, `CSV_HEADER` in `app/config.py`, and `public/scanner.html`) and ignores anything else.
+2. Before class, while online, a teacher downloads `qr_database.zip` from hanzi-server's admin page (`pdfs/`, `images/`, and `roster.json`, which lists every `qr.submissions` row with the same six fields) and imports it on this app's dashboard (**Students & photos**). That fills the `students` table and `public/photos/`.
+3. This app reads those six fields from the scan (`_ENTRY_FIELDS` in `app/routes/scans.py`, `CSV_HEADER` in `app/config.py`, and `public/scanner.html`) and ignores anything else; for students on the roster, the roster's values win.
 
-Changing a field name or the photo naming has to be done in both repos, and QR codes that are already printed keep the old format. There is no roster here: the app does not check a scan against `qr.submissions`, so any well-formed JSON QR code is accepted.
+Changing a field name or the photo naming has to be done in both repos (including `roster.json`, built in `downloadQRZip` in hanzi-server's `ClassController.php`), and QR codes that are already printed keep the old format. Class membership is deliberately not tracked: any student can be scanned into any class.
 
 Attendance data stays on the laptop in `data/`; nothing is synced back to hanzi-server.
 
 ## Gotchas
 
-- `public/photos/` holds real student photos and is not gitignored (one is committed). Don't commit more.
+- `public/photos/` holds real student photos. It is gitignored (apart from `.gitkeep`), but one photo committed before that is still tracked.
 - `public/` is device-facing and served unauthenticated, so don't put admin-only or student-data files there (apart from photos, which are reachable by anyone on the hotspot who knows the file name).
 - `Config.MAX_UNAUTH_LOGINS` is defined but nothing uses it; there is no login rate limiting.
 - `README.md` is the user-facing manual and is detailed. Update it when setup, config or dashboard behaviour changes.

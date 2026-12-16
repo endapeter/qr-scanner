@@ -339,8 +339,21 @@
 					return;
 				}
 				const data = await resp.json();
+				// With an imported roster the server sends the roster's details; show those.
+				const entry = data.entry || {};
+				if(data.roster_status === 'ok'){
+					firstnamePanel.textContent = entry.first_name || "N/A";
+					surnamePanel.textContent = entry.surname || "N/A";
+					if(entry.passport_picture && entry.passport_picture !== entryObj.passport_picture){
+						setPhotoFromPassport(entry.passport_picture);
+					}
+				}
+				const notOnRoster = data.roster_status === 'unknown' ? ' — NOT ON ROSTER' : '';
 				if(data.status === 'duplicate'){
-					setStatus(`${entryObj.first_name || 'Student'} already scanned for ${data.class}`, true);
+					setStatus(`${entry.first_name || entryObj.first_name || 'Student'} already scanned for ${data.class}${notOnRoster}`, true);
+				}else if(notOnRoster){
+					setStatus(`Recorded for ${data.class}${notOnRoster}`, true);
+					playDing();
 				}else{
 					setStatus(`Recorded for ${data.class}`);
 					playDing();

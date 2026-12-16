@@ -22,3 +22,7 @@ node_modules/
 .DS_Store
 Thumbs.db
 *.log
+
+# Student passport photos (imported from hanzi-server's qr_database.zip)
+public/photos/*
+!public/photos/.gitkeep

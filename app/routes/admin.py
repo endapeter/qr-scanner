@@ -27,6 +27,7 @@ from flask import (
 )
 
 from .. import database
+from ..importer import RosterImportError, import_zip
 from ..config import Config
 from ..events import broker
 
@@ -171,6 +172,29 @@ def api_clear_database():
     removed = database.clear_all_scans()
     current_app.logger.warning("Database cleared (%d scans removed)", removed)
     return jsonify({"cleared": True, "scans_removed": removed})
+
+
+@bp.get("/api/roster")
+def api_roster():
+    """How many students the imported roster holds, and when it was last imported."""
+    return jsonify(database.roster_info())
+
+
+@bp.post("/api/import")
+def api_import():
+    """Import hanzi-server's qr_database.zip: roster.json + passport photos."""
+    upload = request.files.get("file")
+    if upload is None or not upload.filename:
+        return jsonify({"error": "Choose the qr_database.zip file to import"}), 400
+    try:
+        summary = import_zip(upload.stream)
+    except RosterImportError as exc:
+        return jsonify({"error": str(exc)}), 400
+    current_app.logger.info(
+        "Import: %d students added, %d updated, %d photos added",
+        summary["students_added"], summary["students_updated"], summary["photos_added"],
+    )
+    return jsonify(summary)
 
 
 @bp.get("/api/csv")

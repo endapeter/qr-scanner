@@ -16,8 +16,11 @@ import signal
 import sys
 from contextlib import suppress
 
+from datetime import datetime, timedelta, timezone
+
 from app import create_app, database
 from app.config import Config
+from app.network import cert_names, lan_ipv4_addresses, print_url_qr
 
 
 def _write_pidfile() -> None:
@@ -41,9 +44,45 @@ def _require_certs() -> None:
 
     print("=== TLS CERTIFICATES NOT FOUND ===", file=sys.stderr)
     print(f"Place server.crt and server.key in: {Config.CERT_DIR}", file=sys.stderr)
-    print("Full generation instructions (including the SAN setup for your Mac's "
-          "LAN IP) are in README.md under 'Generate TLS certificates'.", file=sys.stderr)
+    print("Create them with:  sh scripts/make_certs.sh   (see README.md, "
+          "'Generate TLS certificates').", file=sys.stderr)
     sys.exit(1)
+
+
+def _print_connection_info() -> None:
+    """Print the URL phones should open, a QR code of it, and cert warnings."""
+    addresses = lan_ipv4_addresses()
+    cert_ips, cert_dns, expires = cert_names(Config.SERVER_CERT)
+
+    if not addresses:
+        print("No LAN address found - is this machine on the hotspot yet?")
+    for addr in addresses:
+        note = ""
+        if cert_ips and addr not in cert_ips:
+            note = "   <-- NOT in the certificate: phones will get a certificate error"
+        print(f"Scanner page      : https://{addr}:{Config.PORT}/{note}")
+
+    if cert_ips and addresses and addresses[0] not in cert_ips:
+        extra = "" if addresses[0].startswith("172.20.10.") else f" {addresses[0]}"
+        print(f"Re-issue the certificate with:  sh scripts/make_certs.sh{extra} "
+              "(phones keep trusting the same CA)")
+
+    if expires is not None:
+        left = expires - datetime.now(timezone.utc)
+        if left < timedelta(0):
+            print("WARNING: certs/server.crt has EXPIRED - run sh scripts/make_certs.sh")
+        elif left < timedelta(days=30):
+            print(f"WARNING: certs/server.crt expires in {left.days} days - "
+                  "run sh scripts/make_certs.sh")
+
+    local_names = sorted(n for n in cert_dns if n.endswith(".local"))
+    for name in local_names:
+        print(f"Apple devices     : https://{name}:{Config.PORT}/  (survives IP changes)")
+
+    if addresses:
+        url = f"https://{addresses[0]}:{Config.PORT}/"
+        print(f"\nScan this with each phone's camera to open {url}")
+        print_url_qr(url)
 
 
 def main() -> None:
@@ -60,12 +99,12 @@ def main() -> None:
 
     print(f"Scanning database : {Config.DATABASE_PATH}")
     print(f"CSV archive dir   : {Config.CSV_DIR}")
-    print(f"Scanner page      : https://<this-host>:{Config.PORT}/")
-    print(f"Admin dashboard   : https://<this-host>:{Config.PORT}/admin")
+    print(f"Admin dashboard   : https://localhost:{Config.PORT}/admin")
     if app.config["ADMIN_PASSWORD"]:
         print("Admin auth       : enabled (ADMIN_PASSWORD is set)")
     else:
         print("Admin auth       : DISABLED (set ADMIN_PASSWORD to protect the dashboard)")
+    _print_connection_info()
 
     app.run(
         host=Config.HOST,

@@ -39,6 +39,17 @@ CREATE TABLE IF NOT EXISTS classes (
     created_at TEXT NOT NULL
 );
 
+-- Roster imported from hanzi-server's qr_database.zip (roster.json).
+CREATE TABLE IF NOT EXISTS students (
+    student_id       TEXT PRIMARY KEY,
+    first_name       TEXT NOT NULL DEFAULT '',
+    surname          TEXT NOT NULL DEFAULT '',
+    other_names      TEXT NOT NULL DEFAULT '',
+    student_year     TEXT NOT NULL DEFAULT '',
+    passport_picture TEXT NOT NULL DEFAULT '',
+    imported_at      TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -84,6 +95,10 @@ def init_db() -> None:
 
     with sqlite3.connect(Config.DATABASE_PATH) as db:
         db.executescript(_SCHEMA)
+        # Added after the first release: '' = no roster loaded, 'ok', 'unknown'.
+        columns = {row[1] for row in db.execute("PRAGMA table_info(scans)")}
+        if "roster_status" not in columns:
+            db.execute("ALTER TABLE scans ADD COLUMN roster_status TEXT NOT NULL DEFAULT ''")
 
 
 # ---------------------------------------------------------------------------
@@ -169,6 +184,7 @@ def clear_all_scans() -> int:
     db.execute("DELETE FROM classes")
     db.execute("DELETE FROM settings")
     db.commit()
+    # The imported roster and photos are kept: re-importing them needs the zip.
 
     for path in Config.CSV_DIR.glob("*.csv"):
         with suppress(OSError):
@@ -192,19 +208,73 @@ def is_duplicate(class_name: str, student_id: str, timestamp: str) -> bool:
     return row is not None
 
 
-def add_scan(entry: dict[str, Any], class_name: str, timestamp: str) -> dict[str, Any]:
+def add_scan(entry: dict[str, Any], class_name: str, timestamp: str, roster_status: str = "") -> dict[str, Any]:
     """Persist an accepted scan to the database and append it to the class CSV."""
     fields = {key: str(entry.get(key) or "") for key in Config.CSV_HEADER if key not in ("timestamp", "class")}
     record = {"timestamp": timestamp, "class": class_name, **fields}
 
     db = get_db()
-    columns = ", ".join(record)
-    placeholders = ", ".join("?" for _ in record)
-    db.execute(f"INSERT INTO scans ({columns}) VALUES ({placeholders})", tuple(record.values()))
+    row = {**record, "roster_status": roster_status}
+    columns = ", ".join(row)
+    placeholders = ", ".join("?" for _ in row)
+    db.execute(f"INSERT INTO scans ({columns}) VALUES ({placeholders})", tuple(row.values()))
     db.commit()
 
     _append_csv(class_name, record)
-    return record
+    return row
+
+
+# ---------------------------------------------------------------------------
+# Roster (imported from hanzi-server)
+# ---------------------------------------------------------------------------
+
+ROSTER_FIELDS = ("first_name", "surname", "other_names", "student_year", "passport_picture")
+
+
+def roster_count() -> int:
+    return get_db().execute("SELECT COUNT(*) AS n FROM students").fetchone()["n"]
+
+
+def roster_info() -> dict[str, Any]:
+    row = get_db().execute("SELECT COUNT(*) AS n, MAX(imported_at) AS last FROM students").fetchone()
+    return {"students": row["n"], "last_import": row["last"]}
+
+
+def get_student(student_id: str) -> dict[str, Any] | None:
+    row = get_db().execute("SELECT * FROM students WHERE student_id = ?", (student_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def upsert_students(students: list[dict[str, Any]]) -> tuple[int, int]:
+    """Insert or update roster rows keyed by student_id. Returns (added, updated).
+
+    Students missing from a later import are kept: imports only add or update.
+    """
+    db = get_db()
+    now = datetime.now().isoformat(timespec="seconds")
+    existing = {row["student_id"] for row in db.execute("SELECT student_id FROM students")}
+    added = updated = 0
+    for student in students:
+        student_id = str(student.get("student_id") or "").strip()
+        if not student_id:
+            continue
+        values = [str(student.get(field) or "").strip() for field in ROSTER_FIELDS]
+        db.execute(
+            "INSERT INTO students (student_id, first_name, surname, other_names, student_year, "
+            "passport_picture, imported_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(student_id) DO UPDATE SET first_name = excluded.first_name, "
+            "surname = excluded.surname, other_names = excluded.other_names, "
+            "student_year = excluded.student_year, passport_picture = excluded.passport_picture, "
+            "imported_at = excluded.imported_at",
+            (student_id, *values, now),
+        )
+        if student_id in existing:
+            updated += 1
+        else:
+            added += 1
+            existing.add(student_id)
+    db.commit()
+    return added, updated
 
 
 def _append_csv(class_name: str, record: dict[str, str]) -> None:
